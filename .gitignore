@@ -1,0 +1,4 @@
+node_modules/
+vendor-burners.json
+smoke.log
+enc-test.mjs

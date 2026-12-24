@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SealedQuote Tender — confidential procurement on BSC testnet</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, sans-serif; margin: 0; background: #0d1117; color: #e6edf3; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 28px; margin-bottom: 4px; }
+  .sub { color: #8b949e; margin-top: 0; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 16px; margin: 16px 0; }
+  button { background: #238636; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-size: 14px; }
+  button.secondary { background: #30363d; }
+  button:disabled { opacity: .5; cursor: wait; }
+  input { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px; padding: 8px; margin: 4px 4px 4px 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .muted { color: #8b949e; font-size: 13px; }
+  .badge { border: 1px solid #30363d; border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+  .open { color: #3fb950; } .closed { color: #d29922; } .final { color: #58a6ff; }
+  #log { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 13px; color: #8b949e; }
+  a { color: #58a6ff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🔒 SealedQuote Tender</h1>
+  <p class="sub">Confidential procurement with Vickrey pricing — vendors quote under FHE,
+  only the winner and the second-lowest price are ever revealed. Losing quotes stay encrypted forever.
+  BSC testnet · Zama Protocol.</p>
+
+  <div class="card">
+    <div class="row">
+      <button id="connect">Connect wallet</button>
+      <span id="account" class="muted">not connected</span>
+    </div>
+    <p class="muted">Contract: <a id="contractLink" target="_blank" rel="noreferrer"></a></p>
+  </div>
+
+  <div class="card">
+    <h3>Open a tender (buyer)</h3>
+    <div class="row">
+      <input id="title" placeholder="Title, e.g. Office laptops x50" size="28">
+      <input id="ceiling" type="number" placeholder="Ceiling price" min="1">
+      <input id="minutes" type="number" placeholder="Minutes open" min="1" value="60">
+      <button id="create">Create tender</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row"><h3 style="margin:0">Tenders</h3><button class="secondary" id="refresh">Refresh</button></div>
+    <div id="tenders"></div>
+  </div>
+
+  <div class="card"><h3>Activity</h3><div id="log"></div></div>
+</main>
+
+<script type="importmap">
+{ "imports": {
+  "ethers": "https://esm.sh/ethers@6.13.4",
+  "@zama-fhe/sdk": "https://esm.sh/@zama-fhe/sdk@3.9.2?external=ethers",
+  "@zama-fhe/sdk/ethers": "https://esm.sh/@zama-fhe/sdk@3.9.2/ethers?external=ethers",
+  "@zama-fhe/sdk/web": "https://esm.sh/@zama-fhe/sdk@3.9.2/web?external=ethers",
+  "@zama-fhe/sdk/chains": "https://esm.sh/@zama-fhe/sdk@3.9.2/chains?external=ethers"
+} }
+</script>
+<script type="module">
+import { ethers } from "ethers";
+import { ZamaSDK } from "@zama-fhe/sdk";
+import { createConfig } from "@zama-fhe/sdk/ethers";
+import { web } from "@zama-fhe/sdk/web";
+import { bscTestnet } from "@zama-fhe/sdk/chains";
+
+const CONTRACT = "0x713837dffe220Fc5CCC66EbA4891C7e766cCbb50";
+const RPC = "https://bsc-testnet-rpc.publicnode.com";
+const ABI = [
+  "function createTender(string title, uint64 deadline, uint64 ceiling) returns (uint256)",
+  "function submitQuote(uint256 id, bytes32 encryptedQuote, bytes inputProof)",
+  "function closeTender(uint256 id)",
+  "function finalizeTender(uint256 id, bytes abiEncodedCleartexts, bytes decryptionProof)",
+  "function tenderCount() view returns (uint256)",
+  "function getTender(uint256 id) view returns (address owner, string title, uint64 deadline, uint64 ceiling, uint32 vendorCount, bool closed, bool finalized, address winner, uint64 winningPrice)",
+  "function quoteHandle(uint256 id, address vendor) view returns (bytes32)",
+  "function resultHandles(uint256 id) view returns (bytes32 lowestIdx, bytes32 second)",
+  "function hasQuoted(uint256 id, address vendor) view returns (bool)",
+];
+
+const $ = (id) => document.getElementById(id);
+const log = (msg) => { $("log").textContent += msg + "\n"; };
+$("contractLink").textContent = CONTRACT;
+$("contractLink").href = "https://testnet.bscscan.com/address/" + CONTRACT;
+
+const readProvider = new ethers.JsonRpcProvider(RPC, 97);
+const readContract = new ethers.Contract(CONTRACT, ABI, readProvider);
+let signer, account, sdk, contract;
+
+$("connect").onclick = async () => {
+  if (!window.ethereum) return log("No wallet found. Install Rabby or MetaMask.");
+  await window.ethereum.request({ method: "eth_requestAccounts" });
+  try {
+    await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: "0x61" }] });
+  } catch {
+    await window.ethereum.request({ method: "wallet_addEthereumChain", params: [{
+      chainId: "0x61", chainName: "BNB Smart Chain Testnet",
+      nativeCurrency: { name: "tBNB", symbol: "tBNB", decimals: 18 },
+      rpcUrls: [RPC], blockExplorerUrls: ["https://testnet.bscscan.com"],
+    }]});
+  }
+  const provider = new ethers.BrowserProvider(window.ethereum);
+  signer = await provider.getSigner();
+  account = await signer.getAddress();
+  contract = new ethers.Contract(CONTRACT, ABI, signer);
+  const chain = { ...bscTestnet, network: RPC };
+  sdk = new ZamaSDK(createConfig({ chains: [chain], relayers: { [chain.id]: web() }, ethereum: window.ethereum }));
+  $("account").textContent = account;
+  log("Connected " + account);
+  refresh();
+};
+
+$("create").onclick = async () => {
+  if (!contract) return log("Connect wallet first.");
+  const title = $("title").value.trim();
+  const ceiling = BigInt($("ceiling").value || "0");
+  const minutes = Number($("minutes").value || "60");
+  if (!title || ceiling <= 0n) return log("Title and ceiling required.");
+  const deadline = Math.floor(Date.now() / 1000) + minutes * 60;
+  log("Creating tender...");
+  const tx = await contract.createTender(title, deadline, ceiling);
+  await tx.wait();
+  log("Tender created: " + tx.hash);
+  refresh();
+};
+
+async function refresh() {
+  const n = Number(await readContract.tenderCount());
+  const box = $("tenders");
+  box.innerHTML = n === 0 ? '<p class="muted">No tenders yet.</p>' : "";
+  for (let id = n - 1; id >= 0; id--) {
+    const t = await readContract.getTender(id);
+    const now = Math.floor(Date.now() / 1000);
+    const state = t.finalized ? '<span class="badge final">finalized</span>'
+      : t.closed ? '<span class="badge closed">closed — awaiting finalize</span>'
+      : now >= Number(t.deadline) ? '<span class="badge closed">deadline passed — can close</span>'
+      : '<span class="badge open">open for quotes</span>';
+    const div = document.createElement("div");
+    div.className = "card";
+    div.innerHTML = `
+      <div class="row"><strong>#${id} ${t.title}</strong> ${state}</div>
+      <p class="muted">ceiling ${t.ceiling} · vendors ${t.vendorCount} ·
+        deadline ${new Date(Number(t.deadline) * 1000).toLocaleString()} · buyer ${t.owner.slice(0, 10)}…</p>
+      ${t.finalized ? `<p>🏆 Winner <strong>${t.winner}</strong> pays Vickrey price <strong>${t.winningPrice}</strong></p>` : ""}
+      <div class="row">
+        <input type="number" min="1" placeholder="Your price" id="price-${id}">
+        <button data-act="quote" data-id="${id}">Submit encrypted quote</button>
+        <button class="secondary" data-act="mine" data-id="${id}">Decrypt my quote</button>
+        <button class="secondary" data-act="close" data-id="${id}">Close</button>
+        <button class="secondary" data-act="finalize" data-id="${id}">Finalize</button>
+      </div>`;
+    box.appendChild(div);
+  }
+  box.querySelectorAll("button[data-act]").forEach((b) => b.onclick = () => act(b.dataset.act, Number(b.dataset.id), b));
+}
+$("refresh").onclick = refresh;
+
+async function act(action, id, btn) {
+  if (!contract) return log("Connect wallet first.");
+  btn.disabled = true;
+  try {
+    if (action === "quote") {
+      const price = BigInt(document.getElementById("price-" + id).value || "0");
+      if (price <= 0n) return log("Enter a price first.");
+      log(`Encrypting quote for tender #${id} (FHE, stays secret)...`);
+      const { encryptedValues, inputProof } = await sdk.encrypt({
+        values: [{ value: price, type: "euint64" }],
+        contractAddress: CONTRACT,
+        userAddress: account,
+      });
+      const tx = await contract.submitQuote(id, encryptedValues[0], inputProof);
+      await tx.wait();
+      log("Encrypted quote submitted: " + tx.hash);
+    } else if (action === "mine") {
+      const handle = await readContract.quoteHandle(id, account);
+      if (/^0x0+$/.test(handle)) return log("You have not quoted on this tender.");
+      log("User-decrypting your own quote (EIP-712 signature)...");
+      const values = await sdk.decryption.decryptValues([{ encryptedValue: handle, contractAddress: CONTRACT }]);
+      log("Your quote: " + values[handle].toString());
+    } else if (action === "close") {
+      const tx = await contract.closeTender(id);
+      await tx.wait();
+      log("Tender closed. Only winner index + Vickrey price are now decryptable.");
+    } else if (action === "finalize") {
+      const [idxHandle, secondHandle] = await readContract.resultHandles(id);
+      log("Public-decrypting winner index + Vickrey price via relayer...");
+      const pub = await sdk.decryption.decryptPublicValues([idxHandle, secondHandle]);
+      const tx = await contract.finalizeTender(id, pub.abiEncodedClearValues, pub.decryptionProof);
+      await tx.wait();
+      log("Finalized: " + tx.hash);
+    }
+  } catch (e) {
+    log("Error: " + (e.shortMessage || e.message || e));
+  } finally {
+    btn.disabled = false;
+    refresh();
+  }
+}
+
+refresh();
+</script>
+</body>
+</html>

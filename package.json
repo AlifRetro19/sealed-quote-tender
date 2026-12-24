@@ -1,0 +1,21 @@
+{
+  "name": "sealed-quote-tender",
+  "version": "1.0.0",
+  "description": "Confidential procurement with Vickrey pricing — Zama FHE on BSC testnet",
+  "type": "module",
+  "license": "BSD-3-Clause-Clear",
+  "scripts": {
+    "compile": "node scripts/compile.mjs",
+    "test": "node scripts/test-logic.mjs",
+    "deploy": "node scripts/deploy.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "@fhevm/solidity": "0.14.9",
+    "@zama-fhe/sdk": "3.9.2",
+    "ethers": "6.18.0"
+  },
+  "devDependencies": {
+    "solc": "0.8.28"
+  }
+}
